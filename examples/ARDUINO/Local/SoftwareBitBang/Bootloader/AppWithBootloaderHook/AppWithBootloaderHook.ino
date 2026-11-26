@@ -21,6 +21,9 @@
      pjon_boot_is_request() is true */
 
 #define PJON_INCLUDE_PORT
+#ifndef SWBB_MODE
+  #define SWBB_MODE 3 // Must match the bootloader (StandaloneUploader/bootloader)
+#endif
 
 #include <utils/bootloader/PJON_Bootloader.h>
 #include <PJONSoftwareBitBang.h>
