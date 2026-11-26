@@ -49,6 +49,8 @@ CMD_WRITE_FAR = b"X"
 CMD_GO = b"G"
 CMD_ASSIGN = b"I"
 CMD_ANNOUNCE = ord("b")
+CMD_QUERY_SERIAL = b"S"
+CMD_SERIAL_REPLY = ord("s")
 UNASSIGNED = 255
 REASONS = {1: "no application", 2: "application did not start (boot guard)",
            3: "entered on request"}
@@ -213,6 +215,26 @@ class Uploader:
             else:
                 time.sleep(0.01)
 
+    def query_serial(self, device_id, timeout=2.0):
+        """Queries a running application's serial with 'S', waits for the
+        reply 's' serial[4]. Returns the 4-byte serial or None on timeout."""
+        if not self.send(device_id, CMD_QUERY_SERIAL):
+            return None
+        end = time.time() + timeout
+        while time.time() < end:
+            while self.events:
+                sender, payload = self.events.pop(0)
+                if (sender == device_id and len(payload) == 5 and
+                    payload[0] == CMD_SERIAL_REPLY):
+                    return payload[1:5]
+            if self.serial.in_waiting:
+                if self._read(1) == b"#":
+                    sender, length = self._read(2)
+                    self.events.append((sender, self._read(length)))
+            else:
+                time.sleep(0.01)
+        return None
+
 
 def assign(up, serial_hex, device_id):
     """Assigns device_id to the unprovisioned device with this serial."""
@@ -311,8 +333,26 @@ def main():
         args.no_enter = True
 
     if not args.no_enter:
-        if not up.send(target, CMD_ENTER):
-            print("the application did not answer, trying the bootloader anyway")
+        # Query the device's serial first (unless from announcement)
+        serial_bytes = None
+        if args.provision is not None:
+            # We got the serial from the announcement
+            serial_bytes = bytes.fromhex(announcement.serial)
+        else:
+            print("querying serial...")
+            serial_bytes = up.query_serial(target)
+            if not serial_bytes:
+                print("serial query failed, trying bootloader anyway")
+            else:
+                print("serial: %s" % serial_bytes.hex())
+        # Send 'B' + serial[4] to enter the bootloader
+        if serial_bytes:
+            if not up.send(target, CMD_ENTER + serial_bytes):
+                print("the application did not answer, trying the bootloader anyway")
+        else:
+            # Fallback: try without serial (old firmware or query failed)
+            if not up.send(target, CMD_ENTER):
+                print("the application did not answer, trying the bootloader anyway")
         # The application's PJON acknowledges bootloader commands too: wait
         # for the bootloader's announcement to know it is really running
         if not up.wait_announcement(args.enter_wait, lambda a: a.sender == target):
