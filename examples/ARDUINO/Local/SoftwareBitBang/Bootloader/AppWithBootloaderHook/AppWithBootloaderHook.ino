@@ -17,8 +17,12 @@
      with the boot guard the bootloader resets the device and waits for new
      firmware if it is not called within BOOT_GUARD_S seconds
    - call bus.receive() regularly
-   - in the receiver function call pjon_boot_enter() when
-     pjon_boot_is_request() is true */
+   - in the receiver function:
+     - reply to 'S' (query serial) with 's' serial[4]
+     - call pjon_boot_enter() when pjon_boot_is_request() is true
+   The hardened 'B' command requires the device's serial, which the sender
+   gets from the bootloader's 'b' announcement or by querying 'S' on a
+   running application. */
 
 #define PJON_INCLUDE_PORT
 #ifndef SWBB_MODE
@@ -42,8 +46,18 @@ void receiver_function(
   uint16_t length,
   const PJON_Packet_Info &info
 ) {
-  if(pjon_boot_is_request(payload, length, info.port))
+  // Reply to serial query
+  if(pjon_boot_is_query_serial(payload, length, info.port, info.rx.id)) {
+    uint8_t reply[PJON_BOOT_SERIAL_REPLY_LENGTH];
+    reply[0] = PJON_BOOT_CMD_SERIAL_REPLY;
+    pjon_boot_serial(&reply[1]);
+    bus.reply(reply, sizeof(reply));
+    return;
+  }
+  // Enter bootloader on hardened 'B' (checks serial and not broadcast)
+  if(pjon_boot_is_request(payload, length, info.port, info.rx.id))
     pjon_boot_enter(bus.device_id()); // Does not return
+  // Identify command
   if(
     (info.port == PJON_BOOT_PORT) && (length == 1) &&
     (payload[0] == PJON_BOOT_CMD_IDENTIFY)

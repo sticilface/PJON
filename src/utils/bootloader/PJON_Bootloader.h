@@ -15,7 +15,20 @@
    for the short commands.
 
    Application (normal PJON sketch, PJON_INCLUDE_PORT must be defined):
-     'B'                         -> application restarts into the bootloader
+     'B' serial[4]               -> application restarts into the bootloader.
+                                    The serial must match the device's serial
+                                    (pjon_boot_serial()), and the packet's
+                                    rx_id must not be the broadcast id
+                                    (PJON_BROADCAST), otherwise 'B' is
+                                    ignored. This prevents accidents:
+                                    broadcast 'B', misaddressed 'B', mixed-up
+                                    ids.
+     'S'                         -> query serial (unicast only): the
+                                    application replies 's' serial[4] to the
+                                    sender. Senders must know the target's
+                                    serial to send 'B'; a running application
+                                    is queried with 'S', the bootloader's 'b'
+                                    announcement carries it.
 
    Bootloader:
      'P'                         -> ping: acknowledged only if the last page
@@ -117,6 +130,11 @@
   #define PJON_BOOT_PORT         45063
 #endif
 
+/* PJON broadcast id (defined here for plain C compatibility) */
+#ifndef PJON_BROADCAST
+  #define PJON_BROADCAST         0
+#endif
+
 /* Device the bootloader announces itself to */
 #ifndef PJON_BOOT_MASTER_ID
   #define PJON_BOOT_MASTER_ID    254
@@ -133,6 +151,8 @@
 #define PJON_BOOT_CMD_GO         'G'
 #define PJON_BOOT_CMD_ASSIGN     'I'
 #define PJON_BOOT_CMD_ANNOUNCE   'b'
+#define PJON_BOOT_CMD_QUERY_SERIAL 'S'  // application command: query serial
+#define PJON_BOOT_CMD_SERIAL_REPLY 's'  // 's' serial[4]
 /* Suggested command for applications: show which device this is (e.g. blink
    a LED). Not handled by the bootloader. */
 #define PJON_BOOT_CMD_IDENTIFY   'Y'
@@ -150,6 +170,12 @@
 
 /* Assign payload: 'I' serial[4] id */
 #define PJON_BOOT_ASSIGN_LENGTH    6
+/* Enter bootloader payload: 'B' serial[4] */
+#define PJON_BOOT_ENTER_LENGTH     5
+/* Query serial: 'S' */
+#define PJON_BOOT_QUERY_SERIAL_LENGTH 1
+/* Serial reply: 's' serial[4] */
+#define PJON_BOOT_SERIAL_REPLY_LENGTH 5
 
 /* EEPROM layout: boot guard flag (1 byte), device id (1 byte), serial
    (4 bytes). The default is the end of the 1kB EEPROM (1018-1023), the
@@ -260,12 +286,33 @@
     for(;;);
   };
 
+  /* Checks whether a packet is an 'S' (query serial) request. The
+     application answers with 's' serial[4] to the sender. */
+  static inline uint8_t pjon_boot_is_query_serial(
+    const uint8_t *payload,
+    uint16_t length,
+    uint16_t port,
+    uint8_t rx_id
+  ) {
+    return (port == PJON_BOOT_PORT) &&
+      (length == PJON_BOOT_QUERY_SERIAL_LENGTH) &&
+      (payload[0] == PJON_BOOT_CMD_QUERY_SERIAL) &&
+      (rx_id != PJON_BROADCAST);
+  };
+
   /* Convenience check to be used in the application's receiver function:
 
      void receiver_function(
        uint8_t *payload, uint16_t length, const PJON_Packet_Info &info
      ) {
-       if(pjon_boot_is_request(payload, length, info.port))
+       if(pjon_boot_is_query_serial(payload, length, info.port, info.rx.id)) {
+         uint8_t reply[PJON_BOOT_SERIAL_REPLY_LENGTH];
+         reply[0] = PJON_BOOT_CMD_SERIAL_REPLY;
+         pjon_boot_serial(&reply[1]);
+         bus.reply(reply, sizeof(reply));
+         return;
+       }
+       if(pjon_boot_is_request(payload, length, info.port, info.rx.id))
          pjon_boot_enter(bus.device_id());
        ...
      }
@@ -275,9 +322,17 @@
   static inline uint8_t pjon_boot_is_request(
     const uint8_t *payload,
     uint16_t length,
-    uint16_t port
+    uint16_t port,
+    uint8_t rx_id
   ) {
-    return (port == PJON_BOOT_PORT) && (length == 1) &&
-      (payload[0] == PJON_BOOT_CMD_ENTER);
+    if((port != PJON_BOOT_PORT) ||
+       (length != PJON_BOOT_ENTER_LENGTH) ||
+       (payload[0] != PJON_BOOT_CMD_ENTER) ||
+       (rx_id == PJON_BROADCAST))
+      return 0;
+    uint8_t serial[4];
+    pjon_boot_serial(serial);
+    return (payload[1] == serial[0]) && (payload[2] == serial[1]) &&
+           (payload[3] == serial[2]) && (payload[4] == serial[3]);
   };
 #endif

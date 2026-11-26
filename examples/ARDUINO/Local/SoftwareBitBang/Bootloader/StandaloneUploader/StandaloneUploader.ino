@@ -25,8 +25,9 @@
      - from its own id (no application, or the new one failed to confirm
        its start): flashes it on that id
    - Serial monitor (115200 baud), one command per line:
-       u<id>   update a running device: 'B' restarts its application into
-               the bootloader on the same id, then the image is written
+       u<id>   update a running device: queries its serial with 'S', then
+               'B' serial[4] restarts its application into the bootloader
+               on the same id, then the image is written
        y<id>   identify: the device blinks (if its application handles 'Y')
        a0/a1   automatic update of announcing devices off / on (default on)
 
@@ -91,6 +92,9 @@ PJONSoftwareBitBang bus(PJON_BOOT_MASTER_ID);
 volatile bool announced = false;
 uint8_t announce_id = 0, announce_reason = 0, announce_serial[4];
 bool auto_update = true;
+// Serial reply seen by the receiver
+volatile bool serial_received = false;
+uint8_t queried_serial[4];
 
 uint8_t image_byte(uint16_t address) {
   return (address < IMAGE_SIZE) ? pgm_read_byte(image + address) : 0xFF;
@@ -104,6 +108,22 @@ bool send_command(uint8_t id, const uint8_t *payload, uint8_t length) {
 
 bool send_byte(uint8_t id, uint8_t command) {
   return send_command(id, &command, 1);
+};
+
+/* Queries the serial from a running application with 'S', waits for the
+   reply 's' serial[4]. Returns true if the serial was read. */
+bool query_serial(uint8_t id, uint8_t serial[4]) {
+  serial_received = false;
+  if(!send_byte(id, PJON_BOOT_CMD_QUERY_SERIAL)) return false;
+  uint32_t start = millis();
+  while((millis() - start) < 1000) {
+    bus.receive();
+    if(serial_received) {
+      memcpy(serial, queried_serial, 4);
+      return true;
+    }
+  }
+  return false;  // Timeout or no valid reply
 };
 
 /* Acknowledged when the bootloader answers and the last page is in flash */
@@ -172,21 +192,49 @@ bool assign(const uint8_t serial[4], uint8_t id) {
 
 /* Restarts a running application into its bootloader and updates it */
 bool update(uint8_t id) {
-  if(!send_byte(id, PJON_BOOT_CMD_ENTER)) {
-    Serial.println(F("Device does not answer"));
+  // Query the device's serial first
+  uint8_t serial[4];
+  Serial.print(F("Querying serial of device "));
+  Serial.print(id);
+  Serial.println(F("..."));
+  if(!query_serial(id, serial)) {
+    Serial.println(F("Serial query failed or no reply"));
+    return false;
+  }
+  Serial.print(F("Serial: "));
+  for(uint8_t i = 0; i < 4; i++) {
+    if(serial[i] < 0x10) Serial.print('0');
+    Serial.print(serial[i], HEX);
+  }
+  Serial.println();
+  // Send 'B' with the serial
+  uint8_t enter_cmd[PJON_BOOT_ENTER_LENGTH] = {
+    PJON_BOOT_CMD_ENTER, serial[0], serial[1], serial[2], serial[3]
+  };
+  if(!send_command(id, enter_cmd, sizeof(enter_cmd))) {
+    Serial.println(F("Device does not answer 'B'"));
     return false;
   }
   delay(100); // Watchdog reset into the bootloader
   return flash(id);
 };
 
-/* Announcements: 'b' reason serial[4] version chunk_size ... */
+/* Announcements and serial replies */
 void receiver_function(
   uint8_t *payload,
   uint16_t length,
   const PJON_Packet_Info &info
 ) {
-  if((info.port != PJON_BOOT_PORT) || (length < 8)) return;
+  if(info.port != PJON_BOOT_PORT) return;
+  // Serial reply: 's' serial[4]
+  if((length == PJON_BOOT_SERIAL_REPLY_LENGTH) &&
+     (payload[0] == PJON_BOOT_CMD_SERIAL_REPLY)) {
+    memcpy(queried_serial, payload + 1, 4);
+    serial_received = true;
+    return;
+  }
+  // Announcements: 'b' reason serial[4] version chunk_size ...
+  if(length < 8) return;
   if(payload[0] != PJON_BOOT_CMD_ANNOUNCE) return;
   if(payload[7] != PJON_BOOT_CHUNK_SIZE) return; // Built for another chunk size
   announce_id = info.tx.id;

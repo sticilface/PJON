@@ -158,12 +158,15 @@ The flag is in EEPROM because the application's stack overwrites the top of SRAM
 
 | Command | Payload | Sent to | Acknowledged when |
 | ------- | ------- | ------- | ----------------- |
-| Enter | `'B'` | application | received; the application then restarts into the bootloader |
+| Enter | `'B'` serial (4 bytes) | application | received, the serial matches, and not sent to the broadcast id; the application then restarts into the bootloader. Applications ignore `'B'` sent to the broadcast id or with the wrong serial (prevents accidents: broadcast `'B'`, misaddressed `'B'`, mixed-up ids) |
+| Query serial | `'S'` | application | received and not broadcast; the application replies `'s'` serial (4 bytes) to the sender. Senders use this to get the serial of a running application, then send `'B'` with that serial |
 | Write chunk | `'W'` address (2 bytes, MSB first) data (`CHUNK_SIZE` bytes) | bootloader | the address is valid. After the last chunk of a page, the page is erased, written and verified |
 | Ping | `'P'` | bootloader | the last page was written and verified (or no page was written yet). Not answered while a page is being written |
 | Go | `'G'` | bootloader | the last page is correct; the application is then started (pending, with boot guard, if pages were written) |
 | Assign id | `'I'` serial (4 bytes) id | bootloader, usually at id 255 | the serial is the device's: the id (1–253) is saved in EEPROM and used from then on. Other unprovisioned devices ignore it, so several can wait on id 255 at once |
 | Announce | `'b'` reason serial (4 bytes) version chunk size | sent by the bootloader to the master (254) | — (the master's PJON acknowledges). Reason 1: no application, 2: application did not start, 3: entered on request |
+
+**Hardened bootloader entry.** The application checks that `'B'` was sent unicast (not to the broadcast id) and that the payload carries the device's own serial, which matches the serial the bootloader generated and saved in EEPROM. This prevents accidents: a broadcast `'B'` would otherwise reset every node at once, and a `'B'` sent to the wrong id or during id reassignments could enter the wrong node. The serial is not secret: it appears in the bootloader's `'b'` announcement, and running applications reply to `'S'` (query serial) with `'s'` serial (4 bytes). The goal is to stop accidents, not attackers.
 
 **Why the announcement on request.** The application's PJON acknowledges every packet addressed to it, bootloader commands included, before the receiver function runs. An acknowledgement alone therefore does not prove that the bootloader is answering. After `'B'` the sender should wait for the announcement (reason 3) before flashing; `pjon_boot_upload.py` does, and stops with an error if the application did not enter the bootloader.
 
